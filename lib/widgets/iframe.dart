@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
@@ -20,6 +21,7 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
   late final WebViewController _controller;
   late final PlatformWebViewControllerCreationParams params;
   late final SubtitleLanguage _subtitleLanguage;
+  bool loading = true;
 
   String get autoPlay => widget.videoParams.autoplay ? "1" : "0";
   String get loadSubtitleAuto =>
@@ -76,6 +78,17 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
 
     _controller
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel('Fullscreen', onMessageReceived: (msg) async {
+        final message = msg.message.trim().toLowerCase();
+        if (kDebugMode) {
+          print('Fullscreen channel message: $message');
+        }
+        if (message == 'enter') {
+          _onEnterFullscreen();
+        } else if (message == 'exit') {
+          _onExitFullscreen();
+        }
+      })
       ..setNavigationDelegate(
         NavigationDelegate(
           onWebResourceError: (WebResourceError error) {
@@ -100,6 +113,9 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
             if (kDebugMode) {
               print('Page finished loading: $url');
             }
+            setState(() {
+              loading = false;
+            });
           },
         ),
       );
@@ -118,12 +134,14 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
   String getYoutubeLink() {
     final videoId = getVideoId(widget.videoParams.youtubeUrl);
 
-    final result = Uri.https('www.youtube-nocookie.com', '/embed/$videoId', {
+    final result = Uri.https('www.youtube.com', '/embed/$videoId', {
       'autoplay': autoPlay,
       'cc_load_policy': loadSubtitleAuto,
       'cc_lang_pref': _subtitleLanguage.code,
       'hl': _subtitleLanguage.code,
       'start': widget.videoParams.startTime.toString(),
+      'enablejsapi': '1',
+      'origin': 'https://com.example.youtube_player',
     });
 
     return result.toString();
@@ -156,12 +174,28 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
             border: none;
           }
         </style>
+        <script>
+          function notifyFullscreenChange() {
+            try {
+              if (document.fullscreenElement) {
+                window.Fullscreen.postMessage('enter');
+              } else {
+                window.Fullscreen.postMessage('exit');
+              }
+            } catch (e) {
+            }
+          }
+          document.addEventListener('fullscreenchange', notifyFullscreenChange);
+          document.addEventListener('webkitfullscreenchange', notifyFullscreenChange);
+          document.addEventListener('mozfullscreenchange', notifyFullscreenChange);
+          document.addEventListener('MSFullscreenChange', notifyFullscreenChange);
+        </script>
       </head>
       <body>
         <div class="video-container">
           <iframe
             src="$url"
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+            allow="autoplay; encrypted-media; fullscreen"
             allowfullscreen
             frameborder="0"
           ></iframe>
@@ -169,6 +203,7 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
       </body>
       </html>
     ''';
+    print('Generated YouTube iframe URL: $url');
 
     if (kDebugMode) {
       print('Generated HTML for WebView:');
@@ -184,9 +219,25 @@ class _IframeState extends State<Iframe> with YouTubeMixin {
       body: SafeArea(
         child: AspectRatio(
           aspectRatio: 16 / 9,
-          child: WebViewWidget(controller: _controller),
+          child: loading
+              ? const Center(child: CircularProgressIndicator())
+              : WebViewWidget(controller: _controller),
         ),
       ),
     );
+  }
+
+  Future<void> _onEnterFullscreen() async {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations(
+      [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
+    );
+  }
+
+  Future<void> _onExitFullscreen() async {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+    ]);
   }
 }
