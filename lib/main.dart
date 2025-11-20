@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:youtube_player/enums/subtitle_language.dart';
 import 'package:youtube_player/widgets/iframe.dart';
 import 'package:youtube_player/params/video_params.dart';
@@ -8,8 +10,10 @@ import 'package:youtube_player/widgets/video_preview.dart';
 
 Future main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  runApp(const MaterialApp(home: MyApp()));
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await InAppWebViewController.setWebContentsDebuggingEnabled(kDebugMode);
+  }
+  runApp(MaterialApp(home: MyApp()));
 }
 
 class MyApp extends StatefulWidget {

@@ -1,12 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
-import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
-import 'package:youtube_player/mixin/youtube_mixin.dart';
+import 'package:youtube_player/controllers/youtube_in_app_webview_controller.dart';
+import 'package:youtube_player/controllers/youtube_webview_controller.dart';
 import 'package:youtube_player/params/video_params.dart';
-import 'package:youtube_player/enums/subtitle_language.dart';
 
 class Iframe extends StatefulWidget {
   const Iframe({super.key, required this.videoParams});
@@ -17,227 +16,243 @@ class Iframe extends StatefulWidget {
   State<Iframe> createState() => _IframeState();
 }
 
-class _IframeState extends State<Iframe> with YouTubeMixin {
-  late final WebViewController _controller;
-  late final PlatformWebViewControllerCreationParams params;
-  late final SubtitleLanguage _subtitleLanguage;
+class _IframeState extends State<Iframe> {
+  late YouTubeWebViewController _youtubeWebViewController;
   bool loading = true;
-
-  String get autoPlay => widget.videoParams.autoplay ? "1" : "0";
-  String get loadSubtitleAuto =>
-      widget.videoParams.loadSubtitleAuto ? "1" : "0";
-
-  SubtitleLanguage _getSubtitleLanguage() {
-    if (widget.videoParams.subtitleLanguage != null) {
-      return widget.videoParams.subtitleLanguage!;
-    }
-
-    // determine from device locale
-    return _getLanguageFromLocale();
-  }
-
-  SubtitleLanguage _getLanguageFromLocale() {
-    final dispatcher = WidgetsBinding.instance.platformDispatcher;
-    final locales = dispatcher.locales;
-
-    final Locale locale =
-        locales.isNotEmpty ? locales.first : dispatcher.locale;
-
-    final languageCode = locale.languageCode.trim();
-    if (languageCode.isEmpty) {
-      return SubtitleLanguage.english;
-    }
-
-    final countryCode = locale.countryCode?.trim();
-    return SubtitleLanguage.fromLocale(languageCode, countryCode);
-  }
+  bool _isFullScreen = false;
+  final GlobalKey _webViewKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
 
-    _subtitleLanguage = _getSubtitleLanguage();
-
-    /// added platform-specific WebView controller creation parameters for video autoplay support
-    late final PlatformWebViewControllerCreationParams params;
-    if (WebViewPlatform.instance is WebKitWebViewPlatform) {
-      params = WebKitWebViewControllerCreationParams(
-        allowsInlineMediaPlayback: true,
-        mediaTypesRequiringUserAction: widget.videoParams.autoplay
-            ? const <PlaybackMediaTypes>{}
-            : const <PlaybackMediaTypes>{
-                PlaybackMediaTypes.video,
-                PlaybackMediaTypes.audio
-              },
-      );
-    } else {
-      params = const PlatformWebViewControllerCreationParams();
-    }
-
-    _controller = WebViewController.fromPlatformCreationParams(params);
-
-    _controller
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..addJavaScriptChannel('Fullscreen', onMessageReceived: (msg) async {
-        final message = msg.message.trim().toLowerCase();
-        if (kDebugMode) {
-          print('Fullscreen channel message: $message');
+    _youtubeWebViewController = YouTubeWebViewController(
+      videoParams: widget.videoParams,
+      onPageFinished: () {
+        setState(() {
+          loading = false;
+        });
+      },
+      onFullscreenChange: (isFullscreen) async {
+        _isFullScreen = isFullscreen;
+        if (isFullscreen) {
+          await _lockLandscape();
+          if (kDebugMode) {
+            print('Locked orientation to landscape (fullscreen entered)');
+          }
+        } else {
+          await _restoreOrientations();
+          if (kDebugMode) {
+            print('Restored dynamic orientations (fullscreen exited)');
+          }
         }
-        if (message == 'enter') {
-          _onEnterFullscreen();
-        } else if (message == 'exit') {
-          _onExitFullscreen();
-        }
-      })
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onWebResourceError: (WebResourceError error) {
-            if (kDebugMode) {
-              print('WebView error: ${error.description}');
-              print('Error URL: ${error.url}');
-              print('Error code: ${error.errorCode}');
-            }
-          },
-          onNavigationRequest: (NavigationRequest request) {
-            if (kDebugMode) {
-              print('Navigation request to: ${request.url}');
-            }
-            return NavigationDecision.navigate;
-          },
-          onPageStarted: (String url) {
-            if (kDebugMode) {
-              print('Page started loading: $url');
-            }
-          },
-          onPageFinished: (String url) {
-            if (kDebugMode) {
-              print('Page finished loading: $url');
-            }
-            setState(() {
-              loading = false;
-            });
-          },
-        ),
-      );
-
-    if (_controller.platform is AndroidWebViewController) {
-      AndroidWebViewController.enableDebugging(true);
-      (_controller.platform as AndroidWebViewController)
-          .setMediaPlaybackRequiresUserGesture(!widget.videoParams.autoplay);
-    }
-
-    /// this is need in order to play video otherwise we get error 153
-    _controller.loadHtmlString(getYouTubeIframeHtml(),
-        baseUrl: 'https://com.example.youtube_player');
+      },
+    );
   }
 
-  String getYoutubeLink() {
-    final videoId = getVideoId(widget.videoParams.youtubeUrl);
-
-    final result = Uri.https('www.youtube.com', '/embed/$videoId', {
-      'autoplay': autoPlay,
-      'cc_load_policy': loadSubtitleAuto,
-      'cc_lang_pref': _subtitleLanguage.code,
-      'hl': _subtitleLanguage.code,
-      'start': widget.videoParams.startTime.toString(),
-      'enablejsapi': '1',
-      'origin': 'https://com.example.youtube_player',
-    });
-
-    return result.toString();
+  Future<void> _lockLandscape() async {
+    await SystemChrome.setPreferredOrientations([
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
   }
 
-  String getYouTubeIframeHtml() {
-    final url = getYoutubeLink();
-    final html = '''
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <meta name="referrer" content="strict-origin-when-cross-origin">
-        <style>
-          * {
-            margin: 0;
-            padding: 0;
-          }
-          body, html {
-            height: 100%;
-            overflow: hidden;
-          }
-          .video-container {
-            width: 100%;
-            height: 100%;
-          }
-          iframe {
-            width: 100%;
-            height: 100%;
-            border: none;
-          }
-        </style>
-        <script>
-          function notifyFullscreenChange() {
-            try {
-              if (document.fullscreenElement) {
-                window.Fullscreen.postMessage('enter');
-              } else {
-                window.Fullscreen.postMessage('exit');
-              }
-            } catch (e) {
-            }
-          }
-          document.addEventListener('fullscreenchange', notifyFullscreenChange);
-          document.addEventListener('webkitfullscreenchange', notifyFullscreenChange);
-          document.addEventListener('mozfullscreenchange', notifyFullscreenChange);
-          document.addEventListener('MSFullscreenChange', notifyFullscreenChange);
-        </script>
-      </head>
-      <body>
-        <div class="video-container">
-          <iframe
-            src="$url"
-            allow="autoplay; encrypted-media; fullscreen"
-            allowfullscreen
-            frameborder="0"
-          ></iframe>
-        </div>
-      </body>
-      </html>
-    ''';
-    print('Generated YouTube iframe URL: $url');
+  Future<void> _restoreOrientations() async {
+    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+  }
 
-    if (kDebugMode) {
-      print('Generated HTML for WebView:');
-      print(html);
+  @override
+  void dispose() {
+    if (_isFullScreen) {
+      _restoreOrientations();
     }
+    super.dispose();
+  }
 
-    return html;
+  final dummyText = List.filled(60,
+          'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed non risus. Suspendisse lectus tortor, dignissim sit amet, adipiscing nec, ultricies sed, dolor. Cras elementum ultrices diam. Maecenas ligula massa, varius a, semper congue, euismod non, mi. Vivamus lacinia odio vitae vestibulum vestibulum. Cras venenatis euismod malesuada. Integer feugiat, augue in dapibus faucibus, nunc sem fermentum urna, non facilisis nunc lorem a justo. Donec at dui nec ipsum efficitur viverra. Proin rutrum, quam nec fermentum dapibus, libero arcu cursus augue, vitae placerat nibh tortor vitae elit.')
+      .join('\n\n');
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(body: OrientationBuilder(builder: (context, orientation) {
+      final isLandscape = orientation == Orientation.landscape;
+      Widget videoWidget = WebViewWidget(
+        /// needed in order to avoid video pause when rotating device
+        key: _webViewKey,
+        controller: _youtubeWebViewController.controller,
+      );
+
+      if (loading) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (isLandscape) {
+        return videoWidget;
+      }
+
+      return SafeArea(
+        child: CustomScrollView(slivers: [
+          SliverToBoxAdapter(
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: videoWidget,
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text(
+                dummyText,
+                style: const TextStyle(fontSize: 16),
+              ),
+            ),
+          )
+        ]),
+      );
+    }));
+  }
+}
+
+class InAppWebViewWidget extends StatefulWidget {
+  const InAppWebViewWidget({super.key, required this.videoParams});
+  final VideoParams videoParams;
+
+  @override
+  State<InAppWebViewWidget> createState() => _InAppWebViewWidgetState();
+}
+
+class _InAppWebViewWidgetState extends State<InAppWebViewWidget> {
+  InAppWebViewController? _controller;
+  final GlobalKey webViewKey = GlobalKey();
+  late final YouTubeInAppWebViewController _youtubeController =
+      YouTubeInAppWebViewController(
+    videoParams: widget.videoParams,
+  );
+  bool _isFullScreen = false;
+
+  Future<void> _lockLandscape() async {
+    await SystemChrome.setPreferredOrientations([
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
+
+  Future<void> _restoreOrientations() async {
+    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+  }
+
+  ///tried to go fullscreen on orientation change but was super buggy and we still
+  /// cant go fullscreen inside of the videoplayer only the the iframe itself
+
+  // Orientation? _lastOrientation;
+
+  // @override
+  // void initState() {
+  //   super.initState();
+  //   WidgetsBinding.instance.addObserver(this);
+  // }
+
+  // @override
+  // void didChangeMetrics() {
+  //   super.didChangeMetrics();
+  //   final orientation = MediaQuery.of(context).orientation;
+
+  //   if (_lastOrientation != null && _lastOrientation != orientation) {
+  //     _handleOrientationChange(orientation);
+  //   }
+  //   _lastOrientation = orientation;
+  // }
+
+  // Future<void> _handleOrientationChange(Orientation orientation) async {
+  //   if (_controller == null) return;
+
+  //   if (orientation == Orientation.landscape) {
+  //     await _controller!.evaluateJavascript(source: '''
+  //       var iframe = document.querySelector('iframe');
+  //       if (iframe && iframe.requestFullscreen) {
+  //         iframe.requestFullscreen().catch(err => {
+  //           console.log('Fullscreen request failed:', err);
+  //         });
+  //       } else if (iframe && iframe.webkitRequestFullscreen) {
+  //         iframe.webkitRequestFullscreen();
+  //       }
+  //     ''');
+
+  //     setState(() {
+  //       isFullScreen = true;
+  //     });
+
+  //     if (kDebugMode) {
+  //       print('Requested fullscreen for landscape orientation');
+  //     }
+  //   } else {
+  //     await _controller!.evaluateJavascript(source: '''
+  //       if (document.fullscreenElement) {
+  //         document.exitFullscreen().catch(err => {
+  //           console.log('Exit fullscreen failed:', err);
+  //         });
+  //       } else if (document.webkitFullscreenElement) {
+  //         document.webkitExitFullscreen();
+  //       }
+  //     ''');
+
+  //     if (kDebugMode) {
+  //       print('Exited fullscreen for portrait orientation');
+  //     }
+  //     setState(() {
+  //       isFullScreen = false;
+  //     });
+  //   }
+  // }
+
+  @override
+  void dispose() {
+    super.dispose();
+    // WidgetsBinding.instance.removeObserver(this);
+    _controller?.dispose();
+    if (_isFullScreen) {
+      _restoreOrientations();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: loading
-              ? const Center(child: CircularProgressIndicator())
-              : WebViewWidget(controller: _controller),
-        ),
+    return InAppWebView(
+      key: webViewKey,
+      initialData: InAppWebViewInitialData(
+        data: _youtubeController.getYouTubeIframeHtml(),
+        baseUrl: WebUri("https://com.example.youtube_player"),
       ),
+      initialSettings: InAppWebViewSettings(
+        isInspectable: kDebugMode,
+        mediaPlaybackRequiresUserGesture: !widget.videoParams.autoplay,
+        allowsInlineMediaPlayback: true,
+        iframeAllowFullscreen: true,
+      ),
+      onWebViewCreated: (controller) {
+        _controller = controller;
+        if (kDebugMode) {
+          print('InAppWebView created');
+        }
+      },
+      onLoadStop: (controller, url) {
+        if (kDebugMode) {
+          print('Page finished loading: $url');
+        }
+      },
+      onEnterFullscreen: (controller) async {
+        _isFullScreen = true;
+        await _lockLandscape();
+        if (kDebugMode) {
+          print('Locked orientation to landscape (fullscreen entered)');
+        }
+      },
+      onExitFullscreen: (controller) async {
+        _isFullScreen = false;
+        await _restoreOrientations();
+        if (kDebugMode) {
+          print('Restored dynamic orientations (fullscreen exited)');
+        }
+      },
     );
-  }
-
-  Future<void> _onEnterFullscreen() async {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations(
-      [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
-    );
-  }
-
-  Future<void> _onExitFullscreen() async {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-    ]);
   }
 }
