@@ -38,7 +38,6 @@ dependencies:
   webview_flutter_wkwebview: ^3.23.0
   webview_flutter_android: ^4.10.0
   flutter_inappwebview: ^6.1.5
-  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
